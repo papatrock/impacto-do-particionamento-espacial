@@ -12,6 +12,7 @@ from nucleo.arquivos import metadados_execucao, salvar_json
 from nucleo.consolidacao import CONSULTAS, PERF, consolidar, imprimir_resumo
 from nucleo.consultas import consulta_direta, consulta_particionada
 from nucleo.experimento import ALGORITMOS, VARIANTES_SAMJ, Experimento, LimiteExcedido
+from nucleo.amostras import validar_pares
 from nucleo.perf_coleta import argumentos_perf, verificar_perf
 
 
@@ -69,6 +70,8 @@ def argumentos():
     parser.add_argument("--id-brasil", default="benchmark_id", help="Coluna de ID único nas duas entradas do Brasil.")
     parser.add_argument("--saida", type=Path, default=Path("resultados/pp1"))
     parser.add_argument("--simular", action="store_true", help="Mostra a matriz sem conectar, compilar ou alterar tabelas.")
+    parser.add_argument("--so-validar", action="store_true",
+                        help="Só particiona e compara os pares com os da junção sem particionamento, sem medir tempos.")
     argumentos_perf(parser)
     args = parser.parse_args()
     if args.workers < 0 or args.aquecimentos < 0 or args.repeticoes < 1 or args.limite_consulta_min < 0:
@@ -141,7 +144,13 @@ def executar(args):
                                     base, entradas, Path(trabalho), caso,
                                     associacao_unica=algoritmo in VARIANTES_SAMJ)
                                 experimento.materializar(dataset, Path(trabalho), metadata, caso, normalizar_multi=False)
+                            validar_pares(experimento, dataset, base, caso, metadata)
                             consulta = consulta_particionada(base, metadata)
+                        if args.so_validar:
+                            print("  Pares iguais aos da junção sem particionamento.", flush=True)
+                            registro.update(status="validado", particoes_efetivas=metadata["particoes_efetivas"])
+                            salvar_json(pasta / "manifesto.json", manifesto)
+                            continue
                         try:
                             medicoes = experimento.medir(dataset, algoritmo, consulta, esperado, caso)
                         except LimiteExcedido as erro:
