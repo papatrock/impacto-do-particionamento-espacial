@@ -114,8 +114,10 @@ def sql_pares_particionados(algoritmo, metadata):
 
 
 def validar_pares(exp, dataset, algoritmo, pasta, metadata=None):
-    a, b = (identificador(dataset["schema"]) + "." + identificador(t) for t in dataset["tabelas"])
-    sql = f"""WITH original AS (SELECT a.id AS id_a,b.id AS id_b FROM {a} a JOIN {b} b ON ST_Intersects(a.geom,b.geom)),
+    a, b = (identificador(dataset.get("schema", "public")) + "." + identificador(t) for t in dataset["tabelas"])
+    # O PP1 usa as tabelas originais, com o próprio identificador (gid em Curitiba).
+    id_, geom = identificador(dataset["id"]), identificador(dataset["geom"])
+    sql = f"""WITH original AS (SELECT a.{id_} AS id_a,b.{id_} AS id_b FROM {a} a JOIN {b} b ON ST_Intersects(a.{geom},b.{geom})),
         particionado AS ({sql_pares_particionados(algoritmo, metadata)})
         SELECT json_build_object(
           'extras', (SELECT count(*) FROM (SELECT * FROM particionado EXCEPT SELECT * FROM original) e),
