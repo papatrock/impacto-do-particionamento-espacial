@@ -6,10 +6,11 @@ from nucleo.amostras import WORKLOADS, carregar_config, validar_pares
 from nucleo.argumentos import criar_parser, validar_argumentos
 from nucleo.consultas import consulta_direta, consulta_particionada
 from nucleo.execucao import execucao_amostrada
+from nucleo.experimento import VARIANTES_SAMJ
 
 
 def argumentos(argv=None):
-    parser = criar_parser()
+    parser = criar_parser(variantes_samj=True)
     parser.description = __doc__
     return validar_argumentos(argv, parser=parser)
 
@@ -46,11 +47,14 @@ def executar(args):
                     metadata = {"particoes_efetivas": None, "capacidade": None}
                     consulta = consulta_direta(dataset)
                     if algoritmo != "SEM_PARTICIONAMENTO":
+                        # STR_SAMJ e HILBERT_SAMJ usam os grupos de STR e Hilbert, com associação única.
+                        base = VARIANTES_SAMJ.get(algoritmo, algoritmo)
                         with tempfile.TemporaryDirectory(prefix=".associacoes-", dir=caso) as temp_assoc:
-                            metadata = exp.particionar(algoritmo, entradas, Path(temp_assoc), caso)
+                            metadata = exp.particionar(base, entradas, Path(temp_assoc), caso,
+                                                       associacao_unica=algoritmo in VARIANTES_SAMJ)
                             exp.materializar(dataset, Path(temp_assoc), metadata, caso)
-                        validar_pares(exp, dataset, algoritmo, caso)
-                        consulta = consulta_particionada(algoritmo)
+                        validar_pares(exp, dataset, base, caso, metadata)
+                        consulta = consulta_particionada(base, metadata)
                     medicoes = exp.medir(dataset, algoritmo, consulta, esperado, caso)
                     contexto = {"dataset": config["dataset"], "workload": workload, "objetos_a": args.objetos_a,
                                 "objetos_b": args.objetos_b, "semente": args.semente,

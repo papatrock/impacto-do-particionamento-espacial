@@ -84,7 +84,12 @@ PLANO_REPETICAO = [
     ("pp5_pr_centro", "pp5", [*config("pr_centro"), *PR_CENTRO, *ALVOS, *MASJ_REDUZIDO], 6, False),
     ("pp5_pr_curitiba", "pp5", [*config("pr_curitiba"), *PR_CURITIBA, *ALVOS, *MASJ_REDUZIDO], 6, False),
 ]
-PLANOS = {"perf": PLANO_PERF, "baselines": PLANO_BASELINES, "repeticao": PLANO_REPETICAO}
+# PP2 com as variantes SAMJ (28/11): a PP2 inteira de novo, para comparar todos com o mesmo baseline.
+PLANO_PP2_SAMJ = [
+    ("pp2_pr_centro_60mil", "pp2", [*config("pr_centro"), *AMOSTRA_60MIL], 2, False),
+    ("pp2_pr_curitiba_60mil", "pp2", [*config("pr_curitiba"), *AMOSTRA_60MIL], 2, False),
+]
+PLANOS = {"perf": PLANO_PERF, "baselines": PLANO_BASELINES, "repeticao": PLANO_REPETICAO, "pp2_samj": PLANO_PP2_SAMJ}
 ESPERA_LIMPEZA_S = 600
 parar = False
 
