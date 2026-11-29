@@ -3,7 +3,8 @@
     .venv/bin/python -m analises.resumo --resultados resultados/lab/final
 
 Lê o acumulado de cada PP (ppN/acumulado/consultas_acumulado.csv) e grava em <resultados>/resumo/.
-Quando há mais de uma execução para o mesmo caso, usa a mais recente.
+Cada algoritmo é comparado com o baseline da mesma execução: execuções só com o baseline, como as
+repetições feitas para investigar a variação, ficam de fora. Para casos repetidos, usa a mais recente.
 """
 import argparse
 from collections import defaultdict
@@ -26,12 +27,28 @@ WORKLOADS = {"ponto_poligono": "ponto × polígono", "linha_poligono": "linha ×
 # Paleta de referência validada (validate_palette.js): slots categóricos em ordem fixa.
 SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
 TINTA, TINTA_2, MUDO, GRADE, EIXO = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
-AVISO_BASELINE = ("Preliminar: neste PP, o baseline usa amostras gravadas na ordem do sorteio, "
-                  "o que pode deixá-lo mais lento e inflar o speedup.")
+FAIXA = (0.75, 1.3)  # speedups inconclusivos: dentro da variação do baseline entre dias
+FAIXA_COR = "#d4d2c8"
+AVISO_BASELINE = ("Speedups comparam com o baseline da mesma execução. Repetido em dois dias com as mesmas amostras, o baseline "
+                  "variou de 8% a 32%; diferenças pequenas devem ser lidas com cautela.")
 
 
 def nome_regiao(dataset):
     return dataset.removesuffix("_mapa")
+
+
+# Perfil e total de objetos (linhas + polígonos) de cada região, como na Tabela 4.1 do texto.
+PERFIS = {"curitiba": ("IPPUC", "54 mil"), "es_sul": ("homogêneo", "61 mil"),
+          "ms_campo_grande": ("concentrado", "60 mil"), "pr_centro": ("homogêneo", "560 mil"),
+          "pr_curitiba": ("concentrado", "558 mil")}
+
+
+def rotulo_regiao(dataset, objetos=None, quebra=True):
+    """Nome da região com o perfil e, se dado, o total de objetos; objetos=True usa o total da região."""
+    nome = nome_regiao(dataset)
+    perfil, total = PERFIS.get(nome, ("", ""))
+    detalhe = ", ".join(x for x in (perfil, total + " objetos" if objetos is True else objetos) if x)
+    return f"{nome}\n{detalhe}" if quebra else f"{nome} ({detalhe})"
 
 
 def ler(raiz, pp):
@@ -39,7 +56,12 @@ def ler(raiz, pp):
     if not arquivo.exists():
         return []
     with arquivo.open(newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+        linhas = list(csv.DictReader(f))
+    # Baseline e algoritmos de execuções diferentes chegaram a diferir 40% (dias e amostras diferentes).
+    algoritmos = defaultdict(set)
+    for l in linhas:
+        algoritmos[l[f"{pp}_run_id"]].add(l["algoritmo"])
+    return [l for l in linhas if algoritmos[l[f"{pp}_run_id"]] != {BASELINE}]
 
 
 def medianas(linhas, pp, chaves):
@@ -51,8 +73,20 @@ def medianas(linhas, pp, chaves):
     resultado = {}
     for caso, execucoes in grupos.items():
         tempos = execucoes[max(execucoes)]
-        resultado[caso] = (statistics.median(tempos), len(tempos))
+        q1, _, q3 = statistics.quantiles(tempos, n=4) if len(tempos) > 1 else (tempos[0],) * 3
+        resultado[caso] = (statistics.median(tempos), len(tempos), q1, q3)
     return resultado
+
+
+def intervalo(base, alg):
+    """Speedup pela mediana e faixa conservadora pelos IQRs do baseline e do algoritmo."""
+    v = base[0] / alg[0]
+    return v, base[2] / alg[3], base[3] / alg[2]
+
+
+def erros(trios):
+    """Distâncias do speedup até os extremos da faixa, no formato de xerr/yerr."""
+    return [[v - lo for v, lo, _ in trios], [hi - v for v, _, hi in trios]]
 
 
 def estilo(ax):
@@ -68,7 +102,8 @@ def estilo(ax):
 
 
 def escala_speedup(ax, eixo="y", valores=()):
-    """Escala log com ticks legíveis; a linha em 1 separa ganho de perda."""
+    """Escala log com ticks legíveis; a linha em 1 separa ganho de perda, e a faixa cinza marca
+    os speedups entre 0,75 e 1,3, tratados como inconclusivos (Seção 3.6 do texto)."""
     marcas = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50]
     menor, maior = min(valores, default=0.5), max(valores, default=2)
     usadas = [m for m in marcas if menor / 1.5 <= m <= maior * 1.5] or [1]
@@ -76,14 +111,27 @@ def escala_speedup(ax, eixo="y", valores=()):
     if eixo == "y":
         ax.set_yscale("log"); ax.yaxis.set_major_locator(FixedLocator(usadas)); ax.yaxis.set_major_formatter(formato)
         ax.yaxis.set_minor_locator(NullLocator()); ax.axhline(1, color=TINTA_2, linewidth=0.9, zorder=1)
+        ax.axhspan(*FAIXA, color=FAIXA_COR, linewidth=0, zorder=0)
+        for limite in FAIXA:
+            ax.axhline(limite, color=MUDO, linewidth=0.8, linestyle=(0, (4, 3)), zorder=1)
         ax.set_ylim(min(usadas + [menor]) / 1.3, max(usadas + [maior]) * 1.3)
     else:
         ax.set_xscale("log"); ax.xaxis.set_major_locator(FixedLocator(usadas)); ax.xaxis.set_major_formatter(formato)
         ax.xaxis.set_minor_locator(NullLocator()); ax.axvline(1, color=TINTA_2, linewidth=0.9, zorder=1)
+        ax.axvspan(*FAIXA, color=FAIXA_COR, linewidth=0, zorder=0)
+        for limite in FAIXA:
+            ax.axvline(limite, color=MUDO, linewidth=0.8, linestyle=(0, (4, 3)), zorder=1)
         ax.set_xlim(min(usadas + [menor]) / 1.3, max(usadas + [maior]) * 1.3)
 
 
+SEM_TITULO = False  # Para o artigo: título e nota vão para a legenda do LaTeX.
+
+
 def salvar(fig, destino, nome, titulo, nota=None):
+    if SEM_TITULO:
+        fig.savefig(destino / f"{nome}.pdf", bbox_inches="tight", facecolor="white")
+        plt.close(fig)
+        return
     fig.suptitle(titulo, x=0.01, ha="left", fontsize=11, color=TINTA, fontweight="bold")
     if nota:
         # Abaixo da figura: o bbox_inches="tight" a inclui sem cobrir os eixos.
@@ -103,14 +151,16 @@ def pp1(raiz, destino, tabela):
     eixos = eixos if len(datasets) > 1 else [eixos]
     todos = []
     for ax, d in zip(eixos, datasets):
-        base = med[(d, BASELINE)][0]
-        valores = [base / med[(d, a)][0] if (d, a) in med else float("nan") for a in algoritmos]
-        todos += [v for v in valores if v == v]
+        nan = (float("nan"),) * 3
+        trios = [intervalo(med[(d, BASELINE)], med[(d, a)]) if (d, a) in med else nan for a in algoritmos]
+        valores = [t[0] for t in trios]
+        todos += [x for t in trios for x in t if x == x]
         for a, v in zip(algoritmos, valores):
             tabela.append({"pp": "PP1", "regiao": nome_regiao(d), "algoritmo": a, "speedup": v})
         estilo(ax)
-        ax.barh(range(len(algoritmos)), valores, height=0.62, color=SLOTS[0], zorder=2)
-        ax.set_title(nome_regiao(d), fontsize=9, color=TINTA)
+        ax.barh(range(len(algoritmos)), valores, height=0.62, color=SLOTS[0], zorder=2,
+                xerr=erros(trios), error_kw={"ecolor": TINTA, "elinewidth": 0.8, "capsize": 2})
+        ax.set_title(rotulo_regiao(d, objetos=True), fontsize=9, color=TINTA)
         ax.grid(axis="y", visible=False)
     for ax in eixos:
         escala_speedup(ax, "x", todos)
@@ -133,16 +183,19 @@ def pp2(raiz, destino, tabela):
     for ax, d in zip(eixos, regioes):
         estilo(ax)
         for i, a in enumerate(algoritmos):
-            ys = []
+            trios = []
             for w in WORKLOADS:
                 base, alg = med.get((d, w, BASELINE)), med.get((d, w, a))
-                ys.append(base[0] / alg[0] if base and alg else float("nan"))
-                tabela.append({"pp": "PP2", "regiao": nome_regiao(d), "workload": w, "algoritmo": a, "speedup": ys[-1]})
-            todos += [y for y in ys if y == y]
+                trios.append(intervalo(base, alg) if base and alg else (float("nan"),) * 3)
+                tabela.append({"pp": "PP2", "regiao": nome_regiao(d), "workload": w, "algoritmo": a,
+                               "speedup": trios[-1][0]})
+            ys = [t[0] for t in trios]
+            todos += [x for t in trios for x in t if x == x]
             xs = [j + (i - (len(algoritmos) - 1) / 2) * largura for j in range(len(WORKLOADS))]
-            ax.bar(xs, ys, width=largura * 0.88, color=SLOTS[i % len(SLOTS)], label=NOMES[a], zorder=2)
+            ax.bar(xs, ys, width=largura * 0.88, color=SLOTS[i % len(SLOTS)], label=NOMES[a], zorder=2,
+                   yerr=erros(trios), error_kw={"ecolor": TINTA, "elinewidth": 0.7, "capsize": 1.5})
         ax.set_xticks(range(len(WORKLOADS)), list(WORKLOADS.values()))
-        ax.set_title(nome_regiao(d), fontsize=9, color=TINTA)
+        ax.set_title(rotulo_regiao(d), fontsize=9, color=TINTA)
         ax.grid(axis="x", visible=False)
     for ax in eixos:
         escala_speedup(ax, "y", todos)
@@ -171,7 +224,8 @@ def pp3(raiz, destino, tabela):
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}".replace(".", ",")))
         curtos = {BASELINE: "Sem part.", "TWO_LAYER": "Two-Layer", "BSP": "BSP", "STR": "STR", "HILBERT": "Hilbert"}
         ax.set_xticks(range(len(algoritmos)), [curtos[a] for a in algoritmos])
-        ax.set_title(nome_regiao(d), fontsize=9, color=TINTA)
+        amostra = "60 mil por relação" if nome_regiao(d) == "pr_centro" else True
+        ax.set_title(rotulo_regiao(d, objetos=amostra), fontsize=9, color=TINTA)
         ax.set_ylabel("Mediana por consulta (s, log)", fontsize=8, color=TINTA_2)
         ax.grid(axis="x", visible=False)
     eixos[-1].legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.0, 1.0))
@@ -189,11 +243,14 @@ def grade_por_algoritmo(algoritmos, alto=2.2):
     return fig, planos[:len(algoritmos)], planos[len(algoritmos):]
 
 
-def linhas_por_regiao(ax, regioes, xs_por_regiao, ys_por_regiao):
+def linhas_por_regiao(ax, regioes, xs_por_regiao, ys_por_regiao, erros_por_regiao=None):
     for i, d in enumerate(regioes):
         xs, ys = xs_por_regiao[d], ys_por_regiao[d]
         ax.plot(xs, ys, color=SLOTS[i], linewidth=2, marker="o", markersize=5,
-                markeredgecolor="white", markeredgewidth=1.2, label=nome_regiao(d), zorder=3)
+                markeredgecolor="white", markeredgewidth=1.2, label=rotulo_regiao(d, objetos=True), zorder=3)
+        if erros_por_regiao:
+            ax.errorbar(xs, ys, yerr=erros_por_regiao[d], fmt="none", ecolor=SLOTS[i], elinewidth=1,
+                        capsize=2.5, zorder=4)
 
 
 def pp4(raiz, destino, tabela):
@@ -252,20 +309,23 @@ def pp5(raiz, destino, tabela):
         todos = []
         for ax, a in zip(eixos, algoritmos):
             estilo(ax)
-            xs, ys = {}, {}
+            xs, ys, barras = {}, {}, {}
             for d in regioes:
                 base = med[(d, "", BASELINE)][0]
                 pontos = [(i, alvo) for i, alvo in enumerate(alvos) if (d, str(alvo), a) in med]
                 xs[d] = [i for i, _ in pontos]
                 if valor == "speedup":
-                    ys[d] = [base / med[(d, str(alvo), a)][0] for _, alvo in pontos]
+                    trios = [intervalo(med[(d, "", BASELINE)], med[(d, str(alvo), a)]) for _, alvo in pontos]
+                    ys[d] = [t[0] for t in trios]
+                    barras[d] = erros(trios)
+                    todos += [x for t in trios for x in t]
                     for (_, alvo), y in zip(pontos, ys[d]):
                         tabela.append({"pp": "PP5", "regiao": nome_regiao(d), "particoes_alvo": alvo, "algoritmo": a,
                                        "speedup": y, "planejamento_ms": planejamento[(d, str(alvo), a)]})
                 else:
                     ys[d] = [planejamento[(d, str(alvo), a)] for _, alvo in pontos]
                 todos += ys[d]
-            linhas_por_regiao(ax, regioes, xs, ys)
+            linhas_por_regiao(ax, regioes, xs, ys, barras or None)
             ax.set_title(NOMES[a], fontsize=9, color=TINTA)
             ax.set_xticks(range(len(alvos)), [str(x) for x in alvos])
             ax.set_xlim(-0.4, len(alvos) - 0.6)
@@ -293,6 +353,7 @@ def pp5(raiz, destino, tabela):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--resultados", type=Path, default=Path("resultados/lab/final"))
+    p.add_argument("--artigo", type=Path, help="Também grava as figuras em PDF, sem título nem nota, nesta pasta.")
     args = p.parse_args()
     destino = args.resultados / "resumo"
     destino.mkdir(parents=True, exist_ok=True)
@@ -306,6 +367,13 @@ def main():
         writer.writeheader()
         writer.writerows({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in linha.items()} for linha in tabela)
     print(f"Resumo em {destino}: {len(tabela)} linhas na tabela e {len(list(destino.glob('*.png')))} figuras.")
+    if args.artigo:
+        global SEM_TITULO
+        SEM_TITULO = True
+        args.artigo.mkdir(parents=True, exist_ok=True)
+        for etapa in (pp1, pp2, pp3, pp4, pp5):
+            etapa(args.resultados, args.artigo, [])
+        print(f"Figuras para o artigo em {args.artigo}")
 
 
 if __name__ == "__main__":
