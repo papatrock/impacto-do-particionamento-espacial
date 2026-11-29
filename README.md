@@ -54,16 +54,39 @@ mvn compile exec:java -Dexec.mainClass=benchmark.CenarioTesteRunner
 
 Selecione o cenário e o algoritmo nos menus apresentados. Ao final, o programa mostra o resultado do join e seu tempo de execução.
 
-O runner Java compartilhado pelas quatro PPs é
+O runner Java compartilhado pelas cinco PPs é
 [`ParticionamentoRunner`](src/main/java/benchmark/ParticionamentoRunner.java).
 Os scripts o acionam pelo método `Experimento.particionar()`, definido em
-`pp1.py`. Ele recebe arquivos TSV e exporta as associações objeto–partição;
+`nucleo/experimento.py`. Ele recebe arquivos TSV e exporta as associações objeto–partição;
 os scripts Python organizam os experimentos e as consultas são executadas pelo `psql`.
 As propriedades Java `pp1.*` foram mantidas por compatibilidade.
 
+## Organização dos scripts Python
+
+```text
+pp1.py ... pp5.py        matriz e casos específicos de cada pergunta
+coletar_consultas.py     mede uma consulta preparada
+consolidar.py            reconstrói os acumulados: python3 consolidar.py pp5
+analises/                tabelas e gráficos de cada PP
+nucleo/                  código compartilhado
+├── experimento.py       psql, particionadores Java, materialização e medição
+├── consultas.py         identificadores SQL e consultas de join
+├── amostras.py          configuração das fontes, amostras e validação de pares
+├── argumentos.py        argumentos comuns de PP2 a PP5
+├── execucao.py          pasta, manifesto, schema temporário e limpeza de PP2 a PP5
+├── servidor.py          configurações do PostgreSQL e paralelismo dos planos
+├── arquivos.py          gravação de JSON/CSV e procedência da execução
+├── consolidacao.py      lógica dos acumulados
+└── perf_coleta.py       coleta com perf stat
+```
+
 ## Executar o PP1 completo
 
-`pp1.py` prepara e mede as dez combinações: Curitiba (`eixo_rua × arruamento_quadras`) e Brasil (`brasil_line × brasil_polygon`), cada uma com `SEM_PARTICIONAMENTO`, `TWO_LAYER`, `STR`, `HILBERT` e `BSP`.
+`pp1.py` prepara e mede as catorze combinações: Curitiba (`eixo_rua × arruamento_quadras`) e Brasil (`brasil_line × brasil_polygon`), cada uma com `SEM_PARTICIONAMENTO`, `TWO_LAYER`, `STR`, `HILBERT`, `BSP`, `STR_SAMJ` e `HILBERT_SAMJ`.
+
+`STR`, `HILBERT` e `BSP` usam associação múltipla com deduplicação (MASJ), como em Aji, Vo e Wang (2015), em todas as PPs. `STR_SAMJ` e `HILBERT_SAMJ` são variantes de PP1, PP4 e PP5 com associação única (SAMJ): cada objeto fica em um só grupo e a consulta percorre os pares de grupos cujos MBRs se tocam.
+
+Cada consulta medida tem um limite de tempo (`--limite-consulta-min`, padrão 120; 0 desativa). Ao estourar, inclusive em um aquecimento, o caso fica com status `nao_concluiu` no `manifesto.json`, sem linhas em `consultas.csv`, e a execução continua, permanecendo elegível para o acumulado. O limite não cobre a preparação (particionamento, materialização e GiST) nem a contagem de referência.
 
 Confira a matriz sem conectar ao banco nem alterar tabelas:
 
@@ -74,7 +97,7 @@ python3 pp1.py --simular
 No servidor de testes, use a conexão local habitual do usuário do sistema:
 
 ```bash
-python3 pp1.py --banco benchmark --workers 24 --particoes 64
+python3 pp1.py --banco benchmark --workers 8 --particoes 64
 ```
 
 No PC com autenticação TCP e outro nome de banco:
@@ -92,7 +115,7 @@ python3 pp1.py --datasets curitiba --algoritmos SEM_PARTICIONAMENTO STR \
   --aquecimentos 1 --repeticoes 2
 ```
 
-Os padrões são 24 workers por Gather, 64 partições como alvo, 3 aquecimentos, 10 repetições, rodada 1 e GiST disponível. `--datasets`, `--algoritmos`, `--workers`, `--particoes`, `--aquecimentos`, `--repeticoes`, `--rodada` e `--saida` permitem selecionar a execução.
+Os padrões são 8 workers por Gather, 64 partições como alvo, 3 aquecimentos, 10 repetições, rodada 1 e GiST disponível. `--datasets`, `--algoritmos`, `--workers`, `--particoes`, `--aquecimentos`, `--repeticoes`, `--rodada` e `--saida` permitem selecionar a execução.
 
 O orquestrador verifica IDs únicos, geometrias não nulas e SRIDs antes de preparar cada dataset. Assume `gid` em Curitiba e `osm_id` no Brasil; use `--id-curitiba` ou `--id-brasil` para indicar outra chave inteira única nas duas entradas do dataset. Na preparação do PP1, os IDs são preservados como `BIGINT`. O runner interativo anterior continua usando seu caminho de materialização original.
 
@@ -100,7 +123,7 @@ GiST válido existente nas entradas é reutilizado; se estiver ausente, o script
 
 A preparação segue os parâmetros naturais dos algoritmos: Two-Layer usa uma grade quadrada; STR e Hilbert usam capacidade `max(1, ceil(N / alvo))`; BSP faz uma busca limitada por capacidade, retendo a grade válida mais próxima do alvo entre as tentativas. `--bsp-tentativas` controla essa busca (padrão 8). Ela é uma heurística, pois a replicação não garante monotonicidade nem atingir o alvo. As tentativas, a capacidade escolhida e a quantidade efetiva são registradas. `--hilbert-bits` tem padrão 16. N conta as geometrias não vazias das duas entradas.
 
-Uma contagem direta de referência é calculada para cada dataset. O coletor confere o resultado de todos os aquecimentos e repetições contra essa referência e interrompe o experimento em caso de divergência. Two-Layer usa o filtro A/B/C/D; STR, Hilbert e BSP deduplicam os pares de IDs. Após as medições, uma execução adicional com `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` salva o plano. A ordem é sequencial, sem limpeza de cache.
+Uma contagem direta de referência é calculada para cada dataset. O coletor confere o resultado de todos os aquecimentos e repetições contra essa referência e interrompe o experimento em caso de divergência. Two-Layer usa o filtro A/B/C/D; STR, Hilbert e BSP deduplicam os pares de IDs; as variantes SAMJ somam as contagens dos pares de grupos, sem deduplicação. Após as medições, uma execução adicional com `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` salva o plano. A ordem é sequencial, sem limpeza de cache.
 
 Cada execução cria `resultados/pp1/pp1_<dataUTC>/` com:
 
@@ -130,13 +153,13 @@ resultados/pp1/
 Também é possível reconstruir manualmente, sem acessar o banco nem executar consultas:
 
 ```bash
-python3 consolidar_pp1.py
+python3 consolidar.py pp1
 ```
 
 Se os experimentos usaram outro diretório com `pp1.py --saida`, informe esse mesmo diretório:
 
 ```bash
-python3 consolidar_pp1.py --entrada /caminho/dos/resultados/pp1
+python3 consolidar.py pp1 --entrada /caminho/dos/resultados/pp1
 ```
 
 O consolidador usa apenas a biblioteca padrão do Python e lê os CSVs da raiz de cada pasta `pp1_*` cujo manifesto global esteja como `concluido`. Ele não importa novamente os CSVs internos de `medicoes/`, não altera os brutos e não faz append nos acumulados. Repetir a consolidação produz o mesmo conteúdo enquanto as fontes não mudarem.
@@ -178,7 +201,7 @@ Se `.venv` já existir, basta ativá-lo e instalar o arquivo de requisitos. As v
 Depois de consolidar os resultados, gere as análises e os gráficos:
 
 ```bash
-python consolidar_pp1.py
+python consolidar.py pp1
 python -m analises.pp1
 ```
 
