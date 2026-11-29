@@ -6,3 +6,18 @@ __pycache__/
 *.lst
 #*.sql
 tests/
+
+# Configuração local do IntelliJ e projetos do QGIS
+.idea/
+*.qgz
+# Artigos de referência (direitos autorais das editoras)
+artigos/
+# Texto do TCC: repositório próprio (Overleaf) e PDFs gerados
+artigo/
+TCC_*.pdf
+# Camadas do IPPUC não usadas nos experimentos
+dados/curitiba/*
+!dados/curitiba/EIXO_RUA_SIRGAS/
+!dados/curitiba/ARRUAMENTO_QUADRAS_SIRGAS/
+!dados/curitiba/DIVISA_DE_BAIRROS_SIRGAS/
+!dados/curitiba/DIVISA_DE_REGIONAIS_SIRGAS/
